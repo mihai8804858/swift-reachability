@@ -10,7 +10,7 @@ public actor Reachability: ObservableObject {
     @Published public private(set) var isExpensive: Bool = false
     @Published public private(set) var isConstrained: Bool = false
 
-    init(monitor: PathMonitorType = NWPathMonitor()) {
+    init(monitor: PathMonitorType = NetworkPathMonitor()) {
         self.monitor = monitor
         Task { [weak self] in
             await self?.networkPathChanged(monitor.path)
@@ -65,10 +65,9 @@ public actor Reachability: ObservableObject {
 
     private func observeNetworkPathChanges() {
         monitor.start(queue: DispatchQueue.global(qos: .utility))
-        monitor.onPathUpdate { path in
-            Task { [weak self] in
-                await self?.networkPathChanged(path)
-            }
+        monitor.onPathUpdate { [weak self] path in
+            guard let self else { return }
+            Task { await self.networkPathChanged(path) }
         }
     }
 

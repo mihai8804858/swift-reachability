@@ -35,19 +35,25 @@ extension PathMonitorType {
     }
 }
 
-#if hasAttribute(retroactive)
-extension NWPathMonitor: @unchecked @retroactive Sendable {}
-#else
-extension NWPathMonitor: Sendable {}
-#endif
+/// Wraps `NWPathMonitor`, whose own `Sendable` conformance is only available on iOS 17 / macOS 14 and newer.
+/// `NWPathMonitor` is thread-safe, so the wrapper can be marked `@unchecked Sendable`.
+final class NetworkPathMonitor: PathMonitorType, @unchecked Sendable {
+    private let monitor = NWPathMonitor()
 
-extension NWPathMonitor: PathMonitorType {
     #if os(iOS)
     var telephonyNetworkInfo: TelephonyInfoType { CTTelephonyNetworkInfo() }
     #endif
-    var path: PathType { currentPath }
+    var path: PathType { monitor.currentPath }
 
     func onPathUpdate(_ callback: @escaping @Sendable (PathType) -> Void) {
-        pathUpdateHandler = { callback($0) }
+        monitor.pathUpdateHandler = { callback($0) }
+    }
+
+    func start(queue: DispatchQueue) {
+        monitor.start(queue: queue)
+    }
+
+    func cancel() {
+        monitor.cancel()
     }
 }

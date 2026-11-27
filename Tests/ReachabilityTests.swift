@@ -5,7 +5,7 @@ import CoreTelephony
 #endif
 @testable import SwiftReachability
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite
 struct ReachabilityTests {
     // MARK: - Helpers
 
@@ -34,7 +34,7 @@ struct ReachabilityTests {
 
     /// Waits until the observer is subscribed, then sends the given paths to the monitor.
     private func send(_ paths: MockPath..., to monitor: MockPathMonitor) async throws {
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(nanoseconds: 1_000_000_000)
         for path in paths {
             monitor.onPathUpdateCheck.argument?(path)
         }
