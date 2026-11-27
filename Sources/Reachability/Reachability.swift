@@ -1,7 +1,7 @@
 import Network
 import Combine
 
-public actor Reachability: Sendable, ObservableObject {
+public actor Reachability: ObservableObject {
     public static let shared = Reachability()
 
     private let monitor: PathMonitorType

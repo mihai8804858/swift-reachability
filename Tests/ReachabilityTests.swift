@@ -1,291 +1,154 @@
-import XCTest
+import Testing
 @preconcurrency import Combine
 #if os(iOS)
 import CoreTelephony
 #endif
 @testable import SwiftReachability
 
-// swiftlint:disable:next type_body_length
-final class ReachabilityTests: XCTestCase {
-    private var bag = Set<AnyCancellable>()
+@Suite(.timeLimit(.minutes(1)))
+struct ReachabilityTests {
+    // MARK: - Helpers
 
-    override func setUp() {
-        super.setUp()
-
-        bag.removeAll()
-    }
-
-    func test_isExpensive_shouldReturnCorrectValue() async {
-        let path = MockPath(status: .satisfied, isExpensive: true)
+    private func makeMonitor(path: MockPath) -> MockPathMonitor {
         #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo()
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
+        MockPathMonitor(telephonyNetworkInfo: MockTelephonyInfo(), path: path)
         #else
-        let monitor = MockPathMonitor(path: path)
+        MockPathMonitor(path: path)
         #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let isExpensive = await networkReachability.isExpensive
-        XCTAssert(isExpensive)
     }
 
-    func test_isConstrained_shouldReturnCorrectValue() async {
-        let path = MockPath(status: .satisfied, isConstrained: true)
+    /// Monitor whose telephony info reports 4G, so switching to a cellular path yields `expectedChangedStatus`.
+    private func makeStatusChangeMonitor(path: MockPath) -> MockPathMonitor {
         #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo()
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
+        MockPathMonitor(telephonyNetworkInfo: MockTelephonyInfo(type: .cellular4G), path: path)
         #else
-        let monitor = MockPathMonitor(path: path)
+        MockPathMonitor(path: path)
         #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let isConstrained = await networkReachability.isConstrained
-        XCTAssert(isConstrained)
     }
 
-    func test_status_shouldReturnConnectionStatus() async {
+    private func makeReachability(monitor: MockPathMonitor) async -> Reachability {
+        let reachability = Reachability(monitor: monitor)
+        await Task.yield()
+        return reachability
+    }
+
+    /// Waits until the observer is subscribed, then sends the given paths to the monitor.
+    private func send(_ paths: MockPath..., to monitor: MockPathMonitor) async throws {
+        try await Task.sleep(for: .seconds(1))
+        for path in paths {
+            monitor.onPathUpdateCheck.argument?(path)
+        }
+    }
+
+    private var changedPath: MockPath {
+        #if os(iOS)
+        MockPath(status: .satisfied, availableInterfaceTypes: .cellular)
+        #else
+        MockPath(status: .satisfied, availableInterfaceTypes: .wiredEthernet)
+        #endif
+    }
+
+    private var expectedChangedStatus: ConnectionStatus {
+        #if os(iOS)
+        .connected(.cellular(.cellular4G))
+        #else
+        .connected(.wiredEthernet)
+        #endif
+    }
+
+    // MARK: - Current values
+
+    @Test func isExpensive_shouldReturnCorrectValue() async {
+        let monitor = makeMonitor(path: MockPath(status: .satisfied, isExpensive: true))
+        let reachability = await makeReachability(monitor: monitor)
+        #expect(await reachability.isExpensive)
+    }
+
+    @Test func isConstrained_shouldReturnCorrectValue() async {
+        let monitor = makeMonitor(path: MockPath(status: .satisfied, isConstrained: true))
+        let reachability = await makeReachability(monitor: monitor)
+        #expect(await reachability.isConstrained)
+    }
+
+    @Test func status_shouldReturnConnectionStatus() async {
+        let monitor = makeMonitor(path: MockPath(status: .satisfied, availableInterfaceTypes: .wifi))
+        let reachability = await makeReachability(monitor: monitor)
+        #expect(await reachability.status == ConnectionStatus.connected(.wifi))
+    }
+
+    // MARK: - Status changes
+
+    @Test func changes_whenConnectionStatusChanges_shouldNotify() async throws {
         let path = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo()
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let connectionStatus = await networkReachability.status
-        XCTAssertEqual(connectionStatus, .connected(.wifi))
+        let monitor = makeStatusChangeMonitor(path: path)
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.changes().first { _ in true } }
+        try await send(changedPath, to: monitor)
+        #expect(await received.value == expectedChangedStatus)
     }
 
-    func test_changes_whenConnectionStatusChanges_shouldNotify() async {
+    @Test func changesPublisher_whenConnectionStatusChanges_shouldNotify() async throws {
         let path = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo(type: .cellular4G)
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "connection status changed")
-        Task.detached {
-            for await status in await networkReachability.changes() {
-                #if os(iOS)
-                XCTAssertEqual(status, .connected(.cellular(.cellular4G)))
-                #else
-                XCTAssertEqual(status, .connected(.wiredEthernet))
-                #endif
-                expectation.fulfill()
-            }
-        }
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            #if os(iOS)
-            let newPath = MockPath(status: .satisfied, availableInterfaceTypes: .cellular)
-            #else
-            let newPath = MockPath(status: .satisfied, availableInterfaceTypes: .wiredEthernet)
-            #endif
-            monitor.onPathUpdateCheck.argument?(newPath)
-        }
-        await fulfillment(of: [expectation])
+        let monitor = makeStatusChangeMonitor(path: path)
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.changesPublisher().values.first { _ in true } }
+        try await send(changedPath, to: monitor)
+        #expect(await received.value == expectedChangedStatus)
     }
 
-    func test_changesPublisher_whenConnectionStatusChanges_shouldNotify() async {
+    @Test func changes_whenConnectionStatusDidNotChange_shouldNotNotify() async throws {
         let path = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo(type: .cellular4G)
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "connection status changed")
-        let publisher = await networkReachability.changesPublisher()
-        publisher.sink { status in
-            #if os(iOS)
-            XCTAssertEqual(status, .connected(.cellular(.cellular4G)))
-            #else
-            XCTAssertEqual(status, .connected(.wiredEthernet))
-            #endif
-            expectation.fulfill()
-        }.store(in: &bag)
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            #if os(iOS)
-            let newPath = MockPath(status: .satisfied, availableInterfaceTypes: .cellular)
-            #else
-            let newPath = MockPath(status: .satisfied, availableInterfaceTypes: .wiredEthernet)
-            #endif
-            monitor.onPathUpdateCheck.argument?(newPath)
-        }
-        await fulfillment(of: [expectation])
+        let monitor = makeStatusChangeMonitor(path: path)
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.changes().first { _ in true } }
+        let unchangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
+        try await send(unchangedPath, changedPath, to: monitor)
+        #expect(await received.value == expectedChangedStatus)
     }
 
-    func test_changes_whenConnectionStatusDidNotChange_shouldNotNotify() async {
+    @Test func changesPublisher_whenConnectionStatusDidNotChange_shouldNotNotify() async throws {
         let path = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo(type: .cellular4G)
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "connection status changed")
-        Task.detached {
-            for await status in await networkReachability.changes() {
-                #if os(iOS)
-                XCTAssertEqual(status, .connected(.cellular(.cellular4G)))
-                #else
-                XCTAssertEqual(status, .connected(.wiredEthernet))
-                #endif
-                expectation.fulfill()
-            }
-        }
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            let newUnchangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
-            monitor.onPathUpdateCheck.argument?(newUnchangedPath)
-            #if os(iOS)
-            let newChangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .cellular)
-            #else
-            let newChangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .wiredEthernet)
-            #endif
-            monitor.onPathUpdateCheck.argument?(newChangedPath)
-        }
-        await fulfillment(of: [expectation])
+        let monitor = makeStatusChangeMonitor(path: path)
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.changesPublisher().values.first { _ in true } }
+        let unchangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
+        try await send(unchangedPath, changedPath, to: monitor)
+        #expect(await received.value == expectedChangedStatus)
     }
 
-    func test_changesPublisher_whenConnectionStatusDidNotChange_shouldNotNotify() async {
-        let path = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo(type: .cellular4G)
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "connection status changed")
-        let publisher = await networkReachability.changesPublisher()
-        publisher.sink { status in
-            #if os(iOS)
-            XCTAssertEqual(status, .connected(.cellular(.cellular4G)))
-            #else
-            XCTAssertEqual(status, .connected(.wiredEthernet))
-            #endif
-            expectation.fulfill()
-        }.store(in: &bag)
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            let newUnchangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .wifi)
-            monitor.onPathUpdateCheck.argument?(newUnchangedPath)
-            #if os(iOS)
-            let newChangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .cellular)
-            #else
-            let newChangedPath = MockPath(status: .satisfied, availableInterfaceTypes: .wiredEthernet)
-            #endif
-            monitor.onPathUpdateCheck.argument?(newChangedPath)
-        }
-        await fulfillment(of: [expectation])
+    // MARK: - Cost changes
+
+    @Test func expensiveChanges_whenCostChanges_shouldNotify() async throws {
+        let monitor = makeMonitor(path: MockPath(status: .satisfied, isExpensive: true))
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.expensiveChanges().first { _ in true } }
+        try await send(MockPath(status: .satisfied, isExpensive: false), to: monitor)
+        #expect(await received.value == false)
     }
 
-    func test_expensiveChanges_whenCostChanges_shouldNotify() async {
-        let path = MockPath(status: .satisfied, isExpensive: true)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo()
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "cost changed")
-        Task.detached {
-            for await isExpensive in await networkReachability.expensiveChanges() {
-                XCTAssertFalse(isExpensive)
-                expectation.fulfill()
-            }
-        }
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            let newPath = MockPath(status: .satisfied, isExpensive: false)
-            monitor.onPathUpdateCheck.argument?(newPath)
-        }
-        await fulfillment(of: [expectation])
+    @Test func expensiveChangesPublisher_whenCostChanges_shouldNotify() async throws {
+        let monitor = makeMonitor(path: MockPath(status: .satisfied, isExpensive: true))
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.expensiveChangesPublisher().values.first { _ in true } }
+        try await send(MockPath(status: .satisfied, isExpensive: false), to: monitor)
+        #expect(await received.value == false)
     }
 
-    func test_expensiveChangesPublisher_whenCostChanges_shouldNotify() async {
-        let path = MockPath(status: .satisfied, isExpensive: true)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo()
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "cost changed")
-        let publisher = await networkReachability.expensiveChangesPublisher()
-        publisher.sink { isExpensive in
-            XCTAssertFalse(isExpensive)
-            expectation.fulfill()
-        }.store(in: &bag)
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            let newPath = MockPath(status: .satisfied, isExpensive: false)
-            monitor.onPathUpdateCheck.argument?(newPath)
-        }
-        await fulfillment(of: [expectation])
+    // MARK: - Restriction changes
+
+    @Test func constrainedChanges_whenRestrictionsChanges_shouldNotify() async throws {
+        let monitor = makeMonitor(path: MockPath(status: .satisfied, isConstrained: true))
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.constrainedChanges().first { _ in true } }
+        try await send(MockPath(status: .satisfied, isConstrained: false), to: monitor)
+        #expect(await received.value == false)
     }
 
-    func test_constrainedChanges_whenRestrictionsChanges_shouldNotify() async {
-        let path = MockPath(status: .satisfied, isConstrained: true)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo()
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "restriction changed")
-        Task.detached {
-            for await isConstrained in await networkReachability.constrainedChanges() {
-                XCTAssertFalse(isConstrained)
-                expectation.fulfill()
-            }
-        }
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            let newPath = MockPath(status: .satisfied, isConstrained: false)
-            monitor.onPathUpdateCheck.argument?(newPath)
-        }
-        await fulfillment(of: [expectation])
-    }
-
-    func test_constrainedChangesPublisher_whenRestrictionsChanges_shouldNotify() async {
-        let path = MockPath(status: .satisfied, isConstrained: true)
-        #if os(iOS)
-        let mockTelephonyInfo = MockTelephonyInfo()
-        let monitor = MockPathMonitor(telephonyNetworkInfo: mockTelephonyInfo, path: path)
-        #else
-        let monitor = MockPathMonitor(path: path)
-        #endif
-        let networkReachability = Reachability(monitor: monitor)
-        await Task.yield()
-        let expectation = XCTestExpectation(description: "restriction changed")
-        let publisher = await networkReachability.constrainedChangesPublisher()
-        publisher.sink { isConstrained in
-            XCTAssertFalse(isConstrained)
-            expectation.fulfill()
-        }.store(in: &bag)
-        Task {
-            try await Task.sleep(nanoseconds: NSEC_PER_SEC)
-            let newPath = MockPath(status: .satisfied, isConstrained: false)
-            monitor.onPathUpdateCheck.argument?(newPath)
-        }
-        await fulfillment(of: [expectation])
+    @Test func constrainedChangesPublisher_whenRestrictionsChanges_shouldNotify() async throws {
+        let monitor = makeMonitor(path: MockPath(status: .satisfied, isConstrained: true))
+        let reachability = await makeReachability(monitor: monitor)
+        let received = Task { await reachability.constrainedChangesPublisher().values.first { _ in true } }
+        try await send(MockPath(status: .satisfied, isConstrained: false), to: monitor)
+        #expect(await received.value == false)
     }
 }

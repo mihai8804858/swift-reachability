@@ -13,12 +13,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Lint
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install tools
         run: brew install swiftlint
@@ -27,36 +30,47 @@ jobs:
         run: make lint
 
   build:
-    name: Build
-    runs-on: macos-15
+    name: Build (Xcode ${{ matrix.xcode }}, ${{ matrix.config }})
+    runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
-        config: ['debug', 'release']
+        include:
+          - { xcode: '26', runner: macos-26, config: debug }
+          - { xcode: '26', runner: macos-26, config: release }
+          - { xcode: '27', runner: xcode-27, config: debug }
+          - { xcode: '27', runner: xcode-27, config: release }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install tools
         run: gem install xcpretty
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: ${{ matrix.xcode }}
 
       - name: Build platforms in ${{ matrix.config }}
         run: make CONFIG=${{ matrix.config }} build-all-platforms
 
   test:
-    name: Test
-    runs-on: macos-15
+    name: Test (Xcode ${{ matrix.xcode }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { xcode: '26', runner: macos-26 }
+          - { xcode: '27', runner: xcode-27 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install tools
         run: gem install xcpretty
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: ${{ matrix.xcode }}
 
       - name: Run tests
         run: make CONFIG=debug test-all-platforms

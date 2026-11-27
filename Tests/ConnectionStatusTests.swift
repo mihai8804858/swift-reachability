@@ -1,44 +1,44 @@
-import XCTest
+import Testing
 @testable import SwiftReachability
 
-final class ConnectionStatusTests: XCTestCase {
-    func test_isConnected_whenIsConnected_shouldReturnTrue() {
+struct ConnectionStatusTests {
+    @Test func isConnected_whenIsConnected_shouldReturnTrue() {
         let status = ConnectionStatus.connected(.wifi)
-        XCTAssert(status.isConnected)
+        #expect(status.isConnected)
     }
 
-    func test_isConnected_whenIsDisconnected_shouldReturnFalse() {
+    @Test func isConnected_whenIsDisconnected_shouldReturnFalse() {
         let status = ConnectionStatus.disconnected(.wifiDenied)
-        XCTAssertFalse(status.isConnected)
+        #expect(!status.isConnected)
     }
 
-    func test_connectionType_whenIsConnected_shouldReturnType() {
+    @Test func connectionType_whenIsConnected_shouldReturnType() {
         let status = ConnectionStatus.connected(.wifi)
-        XCTAssertEqual(status.connectionType, .wifi)
+        #expect(status.connectionType == .wifi)
     }
 
-    func test_connectionType_whenIsDisconnected_shouldReturnNil() {
+    @Test func connectionType_whenIsDisconnected_shouldReturnNil() {
         let status = ConnectionStatus.disconnected(.localNetworkDenied)
-        XCTAssertNil(status.connectionType)
+        #expect(status.connectionType == nil)
     }
 
-    func test_isDisconnected_whenIsDisconnected_shouldReturnTrue() {
+    @Test func isDisconnected_whenIsDisconnected_shouldReturnTrue() {
         let status = ConnectionStatus.disconnected(.cellularDenied)
-        XCTAssert(status.isDisconnected)
+        #expect(status.isDisconnected)
     }
 
-    func test_isDisconnected_whenIsConnected_shouldReturnFalse() {
+    @Test func isDisconnected_whenIsConnected_shouldReturnFalse() {
         let status = ConnectionStatus.connected(.wiredEthernet)
-        XCTAssertFalse(status.isDisconnected)
+        #expect(!status.isDisconnected)
     }
 
-    func test_disconnectedReason_whenIsDisconnected_shouldReturnReason() {
+    @Test func disconnectedReason_whenIsDisconnected_shouldReturnReason() {
         let status = ConnectionStatus.disconnected(.cellularDenied)
-        XCTAssertEqual(status.disconnectedReason, .cellularDenied)
+        #expect(status.disconnectedReason == .cellularDenied)
     }
 
-    func test_disconnectedReason_whenIsConnected_shouldReturnNil() {
+    @Test func disconnectedReason_whenIsConnected_shouldReturnNil() {
         let status = ConnectionStatus.connected(.loopback)
-        XCTAssertNil(status.disconnectedReason)
+        #expect(status.disconnectedReason == nil)
     }
 }
